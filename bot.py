@@ -48,6 +48,10 @@ USER_AGENT = "IsupediaBot/2.0 (kushal.agrawal@u.northwestern.edu)"
 WIKI_MAX_TRIES: int = 3
 WIKI_MAX_WAIT: float = 10.0
 RETRY_STATUSES = {429, 500, 502, 503, 504}
+# Temporary failures that the API reports with a 200 status.
+RETRY_API_ERRORS = {
+    "ratelimited", "maxlag", "cirrussearch-too-busy-error", "cirrussearch-backend-error",
+}
 
 # Characters that can't appear in a title, or that the API would treat specially
 # (e.g. "a|b" is two titles, and "C#" is the page "C").
@@ -139,7 +143,7 @@ class WikiClient:
                     if "error" not in data:
                         return data
                     problem = f"API error {data['error'].get('code')}"
-                    if data["error"].get("code") not in {"ratelimited", "maxlag"}:
+                    if data["error"].get("code") not in RETRY_API_ERRORS:
                         raise WikiError(problem)
             except httpx.HTTPStatusError as exc:
                 raise WikiError(f"HTTP {exc.response.status_code}") from exc
@@ -275,6 +279,15 @@ class Result:
     alternatives: list[Page] = field(default_factory=list)
 
 
+async def choose_page(
+    wiki: WikiClient, ai: openai.AsyncOpenAI, topic: str, options: list[Page]
+) -> Result | None:
+    """Let the model pick from *options*. None if nothing fits."""
+    ranked = await rank_options(ai, topic, options) if options else []
+    best = await wiki.get_page_by_id(ranked[0].id) if ranked else None
+    return Result(best, ranked[1:]) if best else None
+
+
 async def resolve_topic(
     wiki: WikiClient, ai: openai.AsyncOpenAI, topic: str
 ) -> Result:
@@ -283,29 +296,44 @@ async def resolve_topic(
     if page and not page.is_disambiguation:
         return Result(page)
 
+    options: list[Page] = []
+    search_error: WikiError | None = None
     if page:
         options = await wiki.disambiguation_options(page)
     else:
-        options = await wiki.search(topic)
+        try:
+            options = await wiki.search(topic)
+        except WikiError as exc:
+            # Wikipedia's search can be down while its pages are fine, so carry on
+            # to web search and only report this if that finds nothing either.
+            logger.warning("Wikipedia search failed for '%s': %s", topic, exc)
+            search_error = exc
 
     try:
-        if options:
-            ranked = await rank_options(ai, topic, options)
-            if ranked:
-                best = await wiki.get_page_by_id(ranked[0].id)
-                if best:
-                    return Result(best, ranked[1:])
+        if result := await choose_page(wiki, ai, topic, options):
+            return result
         title = await web_search_title(ai, topic)
         found = await wiki.get_page(title) if title else None
         if found and not found.is_disambiguation:
             return Result(found)
-        return Result()
+        if found:
+            found_options = await wiki.disambiguation_options(found)
+            if result := await choose_page(wiki, ai, topic, found_options):
+                return result
     except AI_ERRORS:
         logger.exception("OpenAI failed for '%s'; offering search results", topic)
         if page:
             # Links are in no useful order, so let Wikipedia's search rank them.
-            options = await wiki.search(topic) or options
-        return Result(None, options[:MAX_ALTERNATIVES])
+            try:
+                options = await wiki.search(topic) or options
+            except WikiError as exc:
+                logger.warning("Wikipedia search failed for '%s': %s", topic, exc)
+        if options:
+            return Result(None, options[:MAX_ALTERNATIVES])
+
+    if search_error:
+        raise search_error
+    return Result()
 
 
 # ---------------------------------------------------------------------------

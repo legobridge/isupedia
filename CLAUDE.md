@@ -10,7 +10,7 @@ Isupedia (aka "Ishanopedia II") is a Telegram bot that fetches Wikipedia summari
 
 Single-file async Python application (`bot.py`), with tests in `tests/`:
 - **Wikipedia**: `WikiClient` is a small `httpx` client for the MediaWiki API with timeouts, retries and low concurrency. Failures surface as `WikiError`
-- **Resolution**: `resolve_topic()` tries the exact title, then ranks disambiguation links or search results with OpenAI, then tries OpenAI web search. If OpenAI fails it returns search results for the user to choose from
+- **Resolution**: `resolve_topic()` tries the exact title, then ranks disambiguation links or search results with OpenAI, then tries OpenAI web search. If OpenAI fails it returns search results for the user to choose from. If Wikipedia's search is down it still tries web search before raising `WikiError`
 - **OpenAI**: Responses API with structured output (`Ranking`). Model is `OPENAI_MODEL`, default `gpt-6-luna`
 - **Formatting**: `format_page()` builds HTML within Telegram's 1024-character caption limit, counted in UTF-16 units
 - **Telegram**: `python-telegram-bot` handlers wired up in `build_app()`. Shared clients live in `bot_data`. `on_error()` replies to the user on any unhandled error

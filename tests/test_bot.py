@@ -165,6 +165,55 @@ def test_openai_failure_offers_search_results(failure):
     assert [p.id for p in result.alternatives] == [1, 3]
 
 
+BUSY = {"error": {"code": "cirrussearch-too-busy-error"}}
+
+
+def busy_search_wiki(request):
+    if request.url.params.get("generator") == "search":
+        return httpx.Response(200, json=BUSY)
+    return mercury_wiki(request)
+
+
+def test_busy_search_is_retried(sleeps):
+    replies = [httpx.Response(200, json=BUSY), pages_response(info(1, "A", index=1))]
+    found = asyncio.run(wiki_with(lambda _: replies.pop(0)).search("a"))
+    assert [p.title for p in found] == ["A"]
+    sleeps.assert_awaited_once()
+
+
+def test_web_search_covers_for_busy_wikipedia_search():
+    ai = ai_ranking(web_url="https://en.wikipedia.org/wiki/Found_It")
+    wiki = wiki_with(busy_search_wiki)
+    assert asyncio.run(bot.resolve_topic(wiki, ai, "found it")).page.id == 7
+
+
+@pytest.mark.parametrize("ai_error", [None, openai.OpenAIError("down")])
+def test_busy_search_is_reported_if_nothing_else_works(ai_error):
+    ai = ai_ranking()
+    ai.responses.create.side_effect = ai_error
+    with pytest.raises(WikiError):
+        asyncio.run(bot.resolve_topic(wiki_with(busy_search_wiki), ai, "found it"))
+
+
+def test_openai_and_search_both_down_still_offers_links():
+    ai = ai_ranking()
+    ai.responses.parse.side_effect = openai.OpenAIError("down")
+    result = asyncio.run(bot.resolve_topic(wiki_with(busy_search_wiki), ai, "Mercury"))
+    assert [p.id for p in result.alternatives] == [1, 2, 3]
+
+
+def test_web_search_landing_on_a_list_page_picks_from_it():
+    ai = ai_ranking(web_url="https://en.wikipedia.org/wiki/Mercury")
+    # Nothing fits among the search results, then the second list option does.
+    ai.responses.parse.side_effect = [
+        SimpleNamespace(output_parsed=Ranking(matches=[])),
+        SimpleNamespace(output_parsed=Ranking(matches=[1, 0])),
+    ]
+    result = resolve(ai, "that metal")
+    assert result.page.title == "Mercury (element)"
+    assert [p.id for p in result.alternatives] == [1]
+
+
 def test_title_from_url():
     assert bot.title_from_url("https://en.wikipedia.org/wiki/Caf%C3%A9_X#a") == "Café X"
     assert bot.title_from_url("https://evil.com/en.wikipedia.org/wiki/X") is None

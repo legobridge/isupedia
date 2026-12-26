@@ -5,7 +5,6 @@ A Telegram bot that looks things up on Wikipedia.
 - `/isu <topic>`: summary, photo and link. Vague topics work too, and other likely matches appear as buttons.
 - `/random`: a random article
 - `/help`: usage
-- `@botname <topic>` in any chat: inline search. Enable it once with `/setinline` in [@BotFather](https://t.me/BotFather).
 
 ## Running
 

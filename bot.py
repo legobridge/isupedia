@@ -43,7 +43,7 @@ client = openai.OpenAI(api_key=OPENAI_API_KEY)
 MAX_TOPIC_LEN: int = 50
 MAX_SUMMARY_LEN: int = 1_000
 THUMB_SIZE: int = 500
-OPENAI_MODEL: str = "gpt-5-mini"
+OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 USER_AGENT = "IsupediaBot/1.0 (kushal.agrawal@u.northwestern.edu)"
 HEADERS = {"User-Agent": USER_AGENT}
 
@@ -248,8 +248,8 @@ async def get_wiki(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     assert update.message is not None
     assert update.effective_user is not None
 
-    raw_text = update.message.text or "/isu"
-    topic = raw_text.removeprefix("/isu").strip()
+    # context.args excludes the command itself, including the "/isu@botname" form
+    topic = " ".join(context.args or [])
 
     if not topic:
         await update.message.reply_text("Say /isu <topic> and I'll go fetch.")

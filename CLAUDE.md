@@ -11,7 +11,7 @@ Isupedia (aka "Ishanopedia II") is a Telegram bot that fetches Wikipedia summari
 Single-file Python application (`bot.py`):
 - **Telegram layer**: `python-telegram-bot` async handlers for `/start` and `/isu` commands, wired up in `main()`
 - **Wikipedia resolution**: `get_wiki_page()` attempts direct page fetch, falls back to search, and uses `disambiguate_using_gpt()` with concurrent summary fetching when disambiguation is needed
-- **OpenAI integration**: Uses the Responses API (`client.responses.create`) with `gpt-5-mini` for disambiguation decisions
+- **OpenAI integration**: Uses the Responses API (`client.responses.create`) with `gpt-6-luna` for disambiguation decisions
 - **Thumbnail & URL**: Fetches page thumbnails via the MediaWiki API and shortens URLs via the Wikimedia `shortenurl` API
 
 ## Running

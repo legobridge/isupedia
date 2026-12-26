@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Isupedia (aka "Ishanopedia II") is a Telegram bot that fetches Wikipedia summaries. Users send `/isu <topic>`, and the bot resolves the Wikipedia page (using OpenAI to pick between candidates when needed) and returns a trimmed summary with a thumbnail photo and a link. It also has `/random`, `/help` and inline mode.
+Isupedia (aka "Ishanopedia II") is a Telegram bot that fetches Wikipedia summaries. Users send `/isu <topic>`, and the bot resolves the Wikipedia page (using OpenAI to pick between candidates when needed) and returns a trimmed summary with a thumbnail photo and a link. It also has `/random` and `/help`.
 
 ## Architecture
 
@@ -14,8 +14,6 @@ Single-file async Python application (`bot.py`), with tests in `tests/`:
 - **OpenAI**: Responses API with structured output (`Ranking`). Model is `OPENAI_MODEL`, default `gpt-6-luna`
 - **Formatting**: `format_page()` builds HTML within Telegram's 1024-character caption limit, counted in UTF-16 units
 - **Telegram**: `python-telegram-bot` handlers wired up in `build_app()`. Shared clients live in `bot_data`. `on_error()` replies to the user on any unhandled error
-
-Inline mode runs on every few keystrokes, so it must not call OpenAI.
 
 ## Running
 

@@ -216,22 +216,6 @@ def test_wiki_outage_is_reported_to_the_user():
     assert "Wikipedia isn't responding" in message.reply_text.await_args.args[0]
 
 
-def test_inline_search_falls_back_and_skips_disambiguation():
-    def handler(request):
-        if request.url.params["generator"] == "prefixsearch":
-            return httpx.Response(200, json={"batchcomplete": True})
-        return pages_response(
-            info(1, "A", index=1, extract="Text."),
-            info(2, "B", index=2, pageprops={"disambiguation": ""}),
-        )
-
-    inline = SimpleNamespace(query=" melting clocks ", answer=AsyncMock())
-    context = SimpleNamespace(bot_data={"wiki": wiki_with(handler)})
-    asyncio.run(bot.inline_search(SimpleNamespace(inline_query=inline), context))
-    results = inline.answer.await_args.args[0]
-    assert [r.title for r in results] == ["A"]
-
-
 def test_commands_reach_their_handlers():
     """Route real updates through the app, as Telegram would deliver them."""
     app = bot.build_app("1:x")

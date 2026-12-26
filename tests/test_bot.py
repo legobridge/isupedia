@@ -1,11 +1,12 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import openai
 import pytest
-from telegram import Message
+from telegram import Chat, Message, MessageEntity, User
 from telegram.error import BadRequest
 
 import bot
@@ -213,3 +214,45 @@ def test_wiki_outage_is_reported_to_the_user():
     update = bot.Update(1, message=message)
     asyncio.run(bot.on_error(update, SimpleNamespace(error=WikiError("down"))))
     assert "Wikipedia isn't responding" in message.reply_text.await_args.args[0]
+
+
+def test_inline_search_falls_back_and_skips_disambiguation():
+    def handler(request):
+        if request.url.params["generator"] == "prefixsearch":
+            return httpx.Response(200, json={"batchcomplete": True})
+        return pages_response(
+            info(1, "A", index=1, extract="Text."),
+            info(2, "B", index=2, pageprops={"disambiguation": ""}),
+        )
+
+    inline = SimpleNamespace(query=" melting clocks ", answer=AsyncMock())
+    context = SimpleNamespace(bot_data={"wiki": wiki_with(handler)})
+    asyncio.run(bot.inline_search(SimpleNamespace(inline_query=inline), context))
+    results = inline.answer.await_args.args[0]
+    assert [r.title for r in results] == ["A"]
+
+
+def test_commands_reach_their_handlers():
+    """Route real updates through the app, as Telegram would deliver them."""
+    app = bot.build_app("1:x")
+    app.bot._bot_user = bot_user = User(1, "Isu", True, username="isu_bot")
+    app.bot._bot_initialized = True
+
+    def matches(text, edited=False):
+        entity = MessageEntity("bot_command", 0, len(text.split()[0]))
+        message = Message(1, datetime.now(timezone.utc), Chat(1, "group"),
+                          from_user=bot_user, text=text, entities=[entity])
+        message.set_bot(app.bot)
+        kind = "edited_message" if edited else "message"
+        update = bot.Update(1, **{kind: message})
+        for handler in app.handlers[0]:
+            check = handler.check_update(update)
+            if check:
+                return handler.callback, check[0]
+        return None
+
+    assert matches("/isu@isu_bot black holes") == (bot.get_wiki, ["black", "holes"])
+    assert matches("/isu@other_bot black holes") is None
+    assert matches("/isu black holes", edited=True) is None
+    assert matches("/random") == (bot.random_article, [])
+    assert matches("/help") == (bot.help_command, [])

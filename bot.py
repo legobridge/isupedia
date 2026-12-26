@@ -10,7 +10,14 @@ from urllib.parse import unquote, urlparse
 import httpx
 import openai
 from pydantic import BaseModel, ValidationError
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    Message,
+    Update,
+)
 from telegram.constants import MessageLimit, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
@@ -19,6 +26,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    InlineQueryHandler,
     filters,
 )
 
@@ -35,6 +43,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 MAX_TOPIC_LEN: int = 50
 MAX_ALTERNATIVES: int = 4
+INLINE_RESULTS: int = 8
+INLINE_CACHE_SECONDS: int = 300
 THUMB_SIZE: int = 500
 OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 WIKI_API_URL = "https://en.wikipedia.org/w/api.php"
@@ -171,6 +181,25 @@ class WikiClient:
             **self.BRIEF,
         )
         return [p for p in pages if not p.is_disambiguation]
+
+
+    async def suggest(self, text: str, limit: int = INLINE_RESULTS) -> list[Page]:
+        """Full pages matching partially typed *text*, for inline mode."""
+        pages = await self._query(
+            generator="prefixsearch", gpssearch=text, gpslimit=limit, **self.FULL
+        )
+        if not pages:
+            pages = await self._query(
+                generator="search", gsrsearch=text, gsrlimit=limit, **self.FULL
+            )
+        return [p for p in pages if not p.is_disambiguation]
+
+    async def random_page(self) -> Page | None:
+        # Ask for a few, since some will be disambiguation pages.
+        pages = await self._query(
+            generator="random", grnnamespace=0, grnlimit=5, **self.FULL
+        )
+        return next((p for p in pages if p.summary and not p.is_disambiguation), None)
 
 
 # ---------------------------------------------------------------------------
@@ -369,6 +398,13 @@ def build_keyboard(
 # ---------------------------------------------------------------------------
 # Telegram handlers
 # ---------------------------------------------------------------------------
+COMMANDS = [
+    ("isu", "Look up a topic on Wikipedia"),
+    ("random", "Show a random article"),
+    ("help", "How to use this bot"),
+]
+
+
 async def send_page(
     message: Message, page: Page, alternatives: list[Page] | None = None
 ) -> None:
@@ -391,6 +427,53 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/start handler: Greets the user."""
     assert update.message is not None
     await update.message.reply_text("Hello, I'm Ishanopedia II! What can I do you for?")
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/help handler."""
+    assert update.message is not None
+    lines = [f"/{name} - {description}" for name, description in COMMANDS]
+    lines.append("")
+    lines.append("For example: /isu black holes")
+    if context.bot.supports_inline_queries:
+        lines.append(f"Or type @{context.bot.username} black holes in any chat.")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def random_article(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/random handler."""
+    assert update.message is not None
+    page = await context.bot_data["wiki"].random_page()
+    if page:
+        await send_page(update.message, page)
+    else:
+        await update.message.reply_text("Came up empty. Please try again.")
+
+
+async def inline_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Results for "@botname topic" typed in any chat. Doesn't use OpenAI."""
+    query = update.inline_query
+    assert query is not None
+    topic = query.query.strip()[:MAX_TOPIC_LEN]
+    pages = await context.bot_data["wiki"].suggest(topic) if topic else []
+    results = [
+        InlineQueryResultArticle(
+            id=str(page.id),
+            title=page.title,
+            description=page.description or page.summary[:100],
+            thumbnail_url=page.thumbnail,
+            input_message_content=InputTextMessageContent(
+                format_page(page), parse_mode=ParseMode.HTML
+            ),
+            reply_markup=build_keyboard(page, []),
+        )
+        for page in pages
+    ]
+    try:
+        await query.answer(results, cache_time=INLINE_CACHE_SECONDS)
+    except BadRequest as exc:
+        # Normal while typing: the query expired before we answered.
+        logger.info("Inline answer rejected: %s", exc)
 
 
 async def get_wiki(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -464,6 +547,10 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def on_startup(app: Application) -> None:
     app.bot_data["wiki"] = WikiClient()
     app.bot_data["ai"] = openai.AsyncOpenAI(timeout=20, max_retries=1)
+    try:
+        await app.bot.set_my_commands(COMMANDS)
+    except TelegramError:
+        logger.exception("Could not set the command menu")
 
 
 async def on_shutdown(app: Application) -> None:
@@ -487,6 +574,9 @@ def build_app(token: str) -> Application:
     new_message = filters.UpdateType.MESSAGE
     app.add_handler(CommandHandler("start", start, new_message))
     app.add_handler(CommandHandler("isu", get_wiki, new_message))
+    app.add_handler(CommandHandler("random", random_article, new_message))
+    app.add_handler(CommandHandler("help", help_command, new_message))
+    app.add_handler(InlineQueryHandler(inline_search))
     app.add_handler(CallbackQueryHandler(show_alternative, pattern=r"^page:\d+$"))
     app.add_error_handler(on_error)
     return app
@@ -500,7 +590,7 @@ def main() -> None:
         )
     logger.info("Starting Telegram bot …")
     build_app(token).run_polling(
-        allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],
+        allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY, Update.INLINE_QUERY],
         bootstrap_retries=5,
     )
 
